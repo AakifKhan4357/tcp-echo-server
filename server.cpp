@@ -2,23 +2,47 @@
 #include <string>
 #include <cstring>
 #include <io.h>
+#include <vector>
+#include <thread>
+#include <chrono>
+#include <csignal>
+#include <atomic>
 #include <winsock2.h>
 #include <WS2tcpip.h>
 
+std::atomic<bool> server_running{true};
+SOCKET server_fd=INVALID_SOCKET;
+
+void handle_shutdown_signal(int signal) {
+    std::cout<<"Shutdown signal received. Shutting down...\n";
+    server_running=false;
+}
+
 void handle_client(SOCKET client_fd) {
-    std::cout<<"Client successfully connected.\n";
+    std::cout<<"Client successfully connected on thread "<<std::this_thread::get_id()<<'\n';
+
+    // Simulating taking time
+    std::this_thread::sleep_for(std::chrono::seconds(3));
 
     char buffer[1024];
 
     while(true) {
         int bytes_received=recv(client_fd,buffer,sizeof(buffer),0);
-        if (bytes_received>0) {
-            if (std::string(buffer,bytes_received)=="bye") { send(client_fd,buffer,bytes_received,0); break; }
-            buffer[bytes_received]='\0';
-            std::cout<<"Client says:\n"<<std::string(buffer,bytes_received)<<'\n';
+        if (bytes_received > 0) {
+            if (std::string(buffer, bytes_received) == "bye") {
+                send(client_fd, buffer, bytes_received, 0);
+                std::cout << "Client requested disconnect.\n";
+                break;
+            }
+        
+            std::cout << "Client on thread "<<std::this_thread::get_id()<<" says:\n"
+                      << std::string(buffer, bytes_received) << '\n';
         }
-        else if (bytes_received==0) {std::cout<<"Client says nothing.\n";}
-        else {std::cerr<<"Receiving failed.\n";}
+        else if (bytes_received == 0) {
+            std::cout << "Client closed the connection.\n";
+            break;
+        }
+        else {std::cerr<<"Receiving failed.\n"; break;}
 
         if (send(client_fd,buffer,bytes_received,0)==SOCKET_ERROR) {
             std::cerr<<"Failed to send bytesream.";
@@ -28,10 +52,11 @@ void handle_client(SOCKET client_fd) {
 
     shutdown(client_fd,SD_SEND);
     closesocket(client_fd);
-    std::cout<<"Client disconnected.\n";
 }
 
 int main() {
+    std::signal(SIGINT,handle_shutdown_signal);
+
     //Init winsocket
     WSADATA wsadata;
     if (WSAStartup(MAKEWORD(2,2),&wsadata)!=0) {
@@ -41,7 +66,7 @@ int main() {
 
     //1. Create a socket
     //AF_INET=IPv4, SOCK_STREAM=TCP, 0=default protocol
-    SOCKET server_fd=socket(AF_INET,SOCK_STREAM,0);
+    server_fd=socket(AF_INET,SOCK_STREAM,0);
     if (server_fd==INVALID_SOCKET) {
         std::cerr<<"Failed to create socket!\n";
         WSACleanup();
@@ -73,23 +98,32 @@ int main() {
     }
     std::cout<<"Server is listening on port 8080...\n";
 
-    while(true) {
+
+    std::vector<std::thread> client_threads;
+    while(server_running) {
         sockaddr_in client_addr;
         int client_len=sizeof(client_addr);
 
         SOCKET client_fd=accept(server_fd,(struct sockaddr*)&client_addr,&client_len);
         if (client_fd==INVALID_SOCKET) {
-            std::cerr<<"Failed to accept client.";
+            if (!server_running) break;
+
+            std::cerr<<"Failed to accept client.\n";
             break;
         }
 
-        handle_client(client_fd);
+        client_threads.emplace_back(handle_client,client_fd);
+    }
+
+    std::cout<<"Accept loop exited. Waiting for all clients to finish...\n";
+
+    for (auto& t: client_threads) {
+        if (t.joinable()) t.join();
     }
 
     closesocket(server_fd);
-    //closesocket(client_fd);
     WSACleanup();
-    std::cout<<"Server shut down\n";
+    std::cout<<"All clients finished. Shutting down server cleanly...\n";
 
     return 0;
 }
