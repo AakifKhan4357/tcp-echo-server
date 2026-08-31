@@ -19,10 +19,7 @@ void handle_shutdown_signal(int signal) {
 }
 
 void handle_client(SOCKET client_fd) {
-    std::cout<<"Client successfully connected on thread "<<std::this_thread::get_id()<<'\n';
-
-    // Simulating taking time
-    std::this_thread::sleep_for(std::chrono::seconds(3));
+    std::cout<<"Client successfully connected on thread "<<std::this_thread::get_id()<<".\n";
 
     char buffer[1024];
 
@@ -30,8 +27,7 @@ void handle_client(SOCKET client_fd) {
         int bytes_received=recv(client_fd,buffer,sizeof(buffer),0);
         if (bytes_received > 0) {
             if (std::string(buffer, bytes_received) == "bye") {
-                send(client_fd, buffer, bytes_received, 0);
-                std::cout << "Client requested disconnect.\n";
+                std::cout << "Client on thread "<<std::this_thread::get_id()<<" requested disconnect.\n";
                 break;
             }
         
@@ -39,7 +35,7 @@ void handle_client(SOCKET client_fd) {
                       << std::string(buffer, bytes_received) << '\n';
         }
         else if (bytes_received == 0) {
-            std::cout << "Client closed the connection.\n";
+            std::cout << "Client on thread "<<std::this_thread::get_id()<<" closed the connection.\n";
             break;
         }
         else {std::cerr<<"Receiving failed.\n"; break;}
@@ -101,26 +97,57 @@ int main() {
 
     std::vector<std::thread> client_threads;
     while(server_running) {
-        sockaddr_in client_addr;
-        int client_len=sizeof(client_addr);
+        fd_set readfds;
+        FD_ZERO(&readfds);
+        FD_SET(server_fd, &readfds);
 
-        SOCKET client_fd=accept(server_fd,(struct sockaddr*)&client_addr,&client_len);
-        if (client_fd==INVALID_SOCKET) {
-            if (!server_running) break;
+        timeval timeout;
+        timeout.tv_sec = 5;
+        timeout.tv_usec = 0;
 
-            std::cerr<<"Failed to accept client.\n";
+        int result = select(
+            0,
+            &readfds,
+            nullptr,
+            nullptr,
+            &timeout
+        );
+
+        if (result == SOCKET_ERROR) {
+            std::cerr << "select() failed: "
+                    << WSAGetLastError() << "\n";
             break;
         }
 
-        client_threads.emplace_back(handle_client,client_fd);
+        if (result == 0) {
+            // Timeout: no client arrived.
+            continue;
+        }
+
+        if (FD_ISSET(server_fd,&readfds)) {
+            sockaddr_in client_addr;
+            int client_len=sizeof(client_addr);
+
+            SOCKET client_fd=accept(server_fd,(struct sockaddr*)&client_addr,&client_len);
+            if (client_fd==INVALID_SOCKET) {
+                if (!server_running) break;
+
+                std::cerr<<"Failed to accept client.\n";
+                break;
+            }
+
+            client_threads.emplace_back(handle_client,client_fd);
+        }
     }
 
     std::cout<<"Accept loop exited. Waiting for all clients to finish...\n";
 
+    //Waiting for threads
     for (auto& t: client_threads) {
         if (t.joinable()) t.join();
     }
 
+    //Cleanup
     closesocket(server_fd);
     WSACleanup();
     std::cout<<"All clients finished. Shutting down server cleanly...\n";
